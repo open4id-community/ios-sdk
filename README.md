@@ -12,6 +12,11 @@ client; no provider credentials or OAuth secrets ever reach the app.
 
 ## Status (2026-10-17)
 
+**Released 2026-12-02: iOS/macOS SDK 1.1.0** — UI locales: the SwiftUI/UIKit
+auth view and login dialog now ship `fr`, `tr`, `ja`, and `ko` message tables
+next to `en` (default) and the undocumented `vi`; unknown tags fall back to
+English. No API or wire change.
+
 **Released 2026-11-28: iOS/macOS SDK 1.0.3** — direct PayPal checkout and
 license activation for macOS (iOS remains unavailable because mobile external
 payments are disabled), plus publisher-defined events:
@@ -461,7 +466,7 @@ Open4IDLoginDialogHandleObjC *handle = [Open4IDLoginDialogObjC
     showOn:self                                  // any UIViewController
     client:auth                                  // configured headless client
     bootstrap:self.lastBootstrap
-    localeTag:@"en"                              // en/vi; nil = en
+    localeTag:@"en"                              // en default, fr/tr/ja/ko; nil = en
     dismissOnSignIn:YES
     onSignedIn:^(NSString *provider) { NSLog(@"signed in %@", provider); }
     onSignedOut:^{ NSLog(@"signed out"); }

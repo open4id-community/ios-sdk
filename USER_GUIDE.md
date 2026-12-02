@@ -19,7 +19,8 @@ issue at <https://github.com/open4id-community/ios-sdk/issues>.
 - Works from Swift (async/await), Objective-C (completion handlers +
   `NSError`), and Unity/Unreal-style engines through the XCFramework
   surface.
-- Optional prebuilt login-dialog UI with English/Vietnamese localization.
+- Optional prebuilt login-dialog UI with English/French/Turkish/
+  Japanese/Korean localization.
 
 ## Contents
 
@@ -513,7 +514,8 @@ Two flavors ship in the package:
 - **`Open4IDAuthView`** — SwiftUI card view: email/password sign-in,
   registration, guest button, provider buttons, forgot-password, email
   verification, session, and account deletion. Localized in English
-  (`en`) and Vietnamese (`vi`).
+  (`en`, default), French (`fr`), Turkish (`tr`), Japanese (`ja`), and
+  Korean (`ko`); unknown tags fall back to English.
 
 - **`Open4IDLoginDialog`** — a drop-in dialog wrapper: dimmed backdrop,
   tap-outside dismiss, automatic close on sign-in (configurable, sign-out
@@ -532,7 +534,7 @@ import Open4IDSDK
 @State private var showLogin = false
 
 func openLogin() {
-    authModel.setLocale("en")                       // "en"/"vi", default en
+    authModel.setLocale("en")                       // en default, fr/tr/ja/ko
     authModel.setAuthClient(auth)                   // the configured client
     authModel.setBootstrap(auth.getBootstrap())     // last bootstrap snapshot
     authModel.setMode(.signIn)                      // sign-in vs. sign-up mode
@@ -589,7 +591,7 @@ Open4IDLoginDialogHandleObjC *handle = [Open4IDLoginDialogObjC
     showOn:self                                  // UIViewController, or NSViewController on macOS
     client:auth                                  // configured headless client
     bootstrap:self.lastBootstrap
-    localeTag:@"en"                              // en/vi; nil = en
+    localeTag:@"en"                              // en default, fr/tr/ja/ko; nil = en
     dismissOnSignIn:YES
     onSignedIn:^(NSString *provider) { NSLog(@"signed in %@", provider); }
     onSignedOut:^{ NSLog(@"signed out"); }

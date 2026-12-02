@@ -8,13 +8,12 @@ GitHub SPM mirror
 `sdks/ios/dist/` with `SHA256SUMS` for Objective-C / binary consumers.
 The monorepo tags every release `ios-v<version>` (lineage marker).
 
-## 1.0.2 (2026-11-21)
+## 1.1.0 (2026-12-02)
 
-- **Guest identity continuity**: guest authorization requests now include the
-  persisted SDK installation identifier so repeated guest sign-in on the same
-  installation preserves the guest identity.
-- Player API request bodies consistently include the existing `device_id`
-  attribution field.
+- **UI locales**: the SwiftUI/UIKit auth view and login dialog ship `fr`,
+  `tr`, `ja`, and `ko` message tables next to `en` (default) and the
+  undocumented `vi`. `setLocale` accepts those tags; unknown tags fall back
+  to English. `AuthMessages` key parity is enforced by the test suite.
 
 ## 1.0.3 (2026-11-28)
 
@@ -35,6 +34,14 @@ The monorepo tags every release `ios-v<version>` (lineage marker).
   queue and stops sends — `appOpen()` is unaffected. `flushEvents()` sends
   the queue at an exact point (e.g. a `scenePhase` hook). Numbers are
   at-least-once: a retry can inflate counts.
+
+## 1.0.2 (2026-11-21)
+
+- **Guest identity continuity**: guest authorization requests now include the
+  persisted SDK installation identifier so repeated guest sign-in on the same
+  installation preserves the guest identity.
+- Player API request bodies consistently include the existing `device_id`
+  attribution field.
 
 ## 1.0.0 (2026-11-15)
 
