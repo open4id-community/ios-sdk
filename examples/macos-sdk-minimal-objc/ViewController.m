@@ -263,6 +263,17 @@ static void OnMain(void (^block)(void)) {
         return;
     }
     __weak typeof(self) weakSelf = self;
+    // App-open analytics: one fire-and-forget cold-start ping per launch
+    // feeds the dashboard's opens/devices. It never fails the caller (the
+    // completion runs on every path), so the startup path stays untouched.
+    // The configure above authorizes it (public SDK key, exactly like
+    // bootstrap).
+    [self.appDelegate.client appOpen:^{
+        __strong typeof(weakSelf) self = weakSelf;
+        OnMain(^{
+            [self append:@"appOpen ping sent (fire-and-forget)"];
+        });
+    }];
     [self.appDelegate.client bootstrap:^(Bootstrap * _Nullable bootstrap,
                                          NSError * _Nullable error) {
         __strong typeof(weakSelf) self = weakSelf;

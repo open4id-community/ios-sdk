@@ -47,6 +47,8 @@ former `StoreKitBridge.swift` is gone.
 - Errors as `NSError` with domain `Open4IDSDK`, the integer `error_code` as
   the code, and the stable key in `userInfo[@"key"]`
 - Auto configure + bootstrap on launch; `OPEN4ID_AUTOTEST=payments` rehearsal
+- One fire-and-forget `appOpen()` cold-start ping per launch (feeds the
+  dashboard's opens/devices; never fails or blocks the startup path)
 
 ## Files
 
