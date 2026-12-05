@@ -60,6 +60,11 @@ open4id-minimal: bootstrap ok: app=Login Show Case google=true
 | Refresh session / Get user / Sign out / Delete account | Session lifecycle through the headless client |
 | Sign in / Register / Forgot password | Native email/password flows (generic anti-enumeration responses) |
 
+On launch the sample also fires one fire-and-forget `appOpen()`
+cold-start ping (configure, then ping, before bootstrap): it feeds the
+dashboard's opens/devices with the locally minted installation id and
+never fails or blocks the startup path. One launch is one open.
+
 ## Payments (App Store)
 
 Since SDK 0.6.0 the payment feature lives in the SDK's built-in store —

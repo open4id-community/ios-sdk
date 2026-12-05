@@ -222,6 +222,14 @@ struct ContentView: View {
             Task {
                 do {
                     try configureClient()
+                    // App-open analytics: one fire-and-forget cold-start
+                    // ping per launch feeds the dashboard's opens/devices.
+                    // It never fails and never blocks — every error resolves
+                    // normally — so the startup path stays untouched. The
+                    // configure above authorizes it (public SDK key, exactly
+                    // like bootstrap).
+                    await appClient.appOpen()
+                    append("appOpen ping sent (fire-and-forget)")
                     // One call enables the whole payment feature: products
                     // from the SDK catalog request, the StoreKit purchase
                     // pipeline, the restore proof source, and the
