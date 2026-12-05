@@ -593,6 +593,16 @@ static NSString *const kDefaultGoogleIosClientId =
         if (error) return;
 
         Open4IDAuthClient *client = self.authClient;
+        // App-open analytics: one fire-and-forget cold-start ping per
+        // launch feeds the dashboard's opens/devices. It never fails the
+        // caller (the completion runs on every path), so the startup path
+        // stays untouched. The configure in runAction: authorizes it
+        // (public SDK key, exactly like bootstrap).
+        [client appOpen:^{
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self appendLog:@"appOpen ping sent (fire-and-forget)"];
+            });
+        }];
         [client bootstrap:^(Bootstrap * _Nullable bootstrap, NSError * _Nullable err) {
             if (err) {
                 dispatch_async(dispatch_get_main_queue(), ^{

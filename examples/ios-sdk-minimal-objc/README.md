@@ -15,6 +15,8 @@ SwiftUI. Uses `UIKit` and the SDK's `@objc` completion-handler surface.
 - Session refresh, sign-out, delete account
 - Auth-state listener (`onAuthStateChanged`) firing on sign-in/sign-out
 - Auto configure + bootstrap on launch
+- One fire-and-forget `appOpen()` cold-start ping per launch (feeds the
+  dashboard's opens/devices; never fails or blocks the startup path)
 - Payments (App Store) through the SDK's built-in store (SDK 0.6.0
   `storeKitPayments`): shop rows + StoreKit purchase pipeline + restore +
   entitlement ledger, host-owned Buy buttons
