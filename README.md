@@ -12,6 +12,12 @@ client; no provider credentials or OAuth secrets ever reach the app.
 
 ## Status (2026-10-17)
 
+**Released 2026-12-05: iOS/macOS SDK 1.1.1** — installation registration and
+version telemetry: `bootstrap()` now sends the locally minted `device_id` so
+the dashboard counts installs even without an app-open ping, and every Core
+API request carries `X-Open4ID-SDK-Version` / `X-Open4ID-Api-Version`. No
+public API change; requires a Core API that accepts the bootstrap field.
+
 **Released 2026-12-02: iOS/macOS SDK 1.1.0** — UI locales: the SwiftUI/UIKit
 auth view and login dialog now ship `fr`, `tr`, `ja`, and `ko` message tables
 next to `en` (default) and the undocumented `vi`; unknown tags fall back to

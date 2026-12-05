@@ -8,6 +8,20 @@ GitHub SPM mirror
 `sdks/ios/dist/` with `SHA256SUMS` for Objective-C / binary consumers.
 The monorepo tags every release `ios-v<version>` (lineage marker).
 
+## 1.1.1 (2026-12-05)
+
+- **Installation registration on bootstrap**: `bootstrap()` now sends the
+  locally minted `device_id`, so the publisher dashboard counts a new
+  installation even when the host never calls `appOpen()`. The Core API
+  registers the id in `app_devices` without touching open counters or player
+  attribution; an older server rejects the unknown field, so this release
+  requires a Core API that accepts it.
+- **Version telemetry**: every Core API request now carries
+  `X-Open4ID-SDK-Version` (`1.1.1`) and `X-Open4ID-Api-Version`; the server
+  stores the SDK version as `last_sdk_version` and never uses it for
+  validation or authorization. Publisher `server_callback` receipts are
+  unchanged.
+
 ## 1.1.0 (2026-12-02)
 
 - **UI locales**: the SwiftUI/UIKit auth view and login dialog ship `fr`,

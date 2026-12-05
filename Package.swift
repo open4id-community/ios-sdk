@@ -13,8 +13,8 @@ let package = Package(
     targets: [
         .binaryTarget(
             name: "Open4IDSDK",
-            url: "https://github.com/open4id-community/ios-sdk/releases/download/v1.1.0/Open4IDSDK-1.1.0.xcframework.zip",
-            checksum: "60f06b6b592e70cf6fc4054bb5448dbf2ba5e6932e148008cfb943efab60f1f5"
+            url: "https://github.com/open4id-community/ios-sdk/releases/download/v1.1.1/Open4IDSDK-1.1.1.xcframework.zip",
+            checksum: "5c81cd5d1e8a767e00dc4983da17a6f34e175ef688dbbbe4eaad2692659d85bb"
         )
     ]
 )
