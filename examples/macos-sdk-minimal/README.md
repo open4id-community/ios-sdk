@@ -31,6 +31,11 @@ proof source — the session persists in the Keychain by default, so the same
 player (guest included) and their purchases come back after a relaunch or an
 uninstall/reinstall, and the **Paid state** row shows it live.
 
+On launch the sample also fires one fire-and-forget `appOpen()`
+cold-start ping (configure, then ping, before bootstrap): it feeds the
+dashboard's opens/devices with the locally minted installation id and
+never fails or blocks the startup path. One launch is one open.
+
 ## Requirements
 
 - macOS 13+ with Xcode 15+.
