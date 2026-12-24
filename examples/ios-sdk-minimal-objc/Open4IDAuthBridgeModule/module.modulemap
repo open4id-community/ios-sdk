@@ -1,0 +1,21 @@
+// Clang module map bridging the Open4IDAuthBridge static-library XCFramework
+// for Objective-C hosts (`@import Open4IDAuthBridge;`).
+//
+// The optional bridge artifact ships only the generated Swift header per
+// slice, so this adapter module map names it explicitly. The map must
+// physically sit next to the header it names (Clang resolves module-map
+// header paths relative to the map's own directory), hence:
+//
+//   Open4IDAuthBridgeModule/
+//     module.modulemap          <- this map
+//     Open4IDAuthBridge-Swift.h -> ../../../Open4IDAuthBridge-1.2.0.xcframework slice
+//
+// The symlink targets the simulator slice; the device slice's header is
+// byte-identical, so the map is correct for ios and iphonesimulator builds
+// alike. Linking always uses the platform-correct slice selected by Xcode
+// from the Frameworks phase entry.
+module Open4IDAuthBridge {
+    umbrella header "Open4IDAuthBridge-Swift.h"
+    export *
+    module * { export * }
+}

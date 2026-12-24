@@ -2,3 +2,6 @@
 Open4IDSDK-*.xcframework
 Open4IDSDK-*.xcframework.zip
 Package.resolved
+
+Open4IDAuthBridge-*.xcframework
+Open4IDAuthBridge-*.xcframework.zip

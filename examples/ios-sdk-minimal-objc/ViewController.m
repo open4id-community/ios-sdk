@@ -1,6 +1,7 @@
 #import "ViewController.h"
 #import "AppDelegate.h"
 #import "Open4IDSocialClient.h"
+@import Open4IDAuthBridge;
 @import Open4IDSDK;
 
 NS_ASSUME_NONNULL_BEGIN
@@ -8,11 +9,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// Mirrors `examples/ios-sdk-minimal/ContentView.swift`: editable
 /// configuration fields, the same action order (bootstrap, social row,
 /// refresh, credentials, user, sign-out, delete), and an append-only log
-/// console. Pure Objective-C — no SwiftUI. StoreKit 2 is a Swift-only API,
-/// so the payments feature lives in the SDK's built-in store
-/// (`client.storeKitPayments`, SDK 0.6.0) — the same pattern
-/// `examples/macos-sdk-minimal-objc` uses — and this sample only renders
-/// host-owned Buy buttons from the `Open4IDStoreProduct` rows it returns.
+/// console. Pure Objective-C — no SwiftUI. The optional Open4IDAuthBridge
+/// product owns the auth client lifecycle (config, bootstrap, store creation
+/// before bootstrap, login dialog, semantic events); StoreKit 2 is a
+/// Swift-only API and stays behind the bridge's built-in store. Raw social
+/// sign-in and password-reset calls use the bridge's public `client` — the
+/// documented host pattern for operations the bridge does not wrap.
 
 /// SDK listeners and `@objc` completion handlers are delivered on the
 /// client's callback queue — the main queue by default since 0.8.0
@@ -60,6 +62,29 @@ static NSString *PaidStateDescription(EntitlementSnapshot * _Nullable snapshot) 
             [list componentsJoinedByString:@", "]];
 }
 
+/// One-line paid-state summary from an `entitlements.changed` payload.
+static NSString *PaidStateDescriptionFromPayload(NSDictionary<NSString *, id> *payload) {
+    id rawRows = [payload objectForKey:@"entitlements"];
+    if (![rawRows isKindOfClass:[NSArray class]]) {
+        return @"unknown (not fetched)";
+    }
+    NSArray *rows = (NSArray *)rawRows;
+    if (rows.count == 0) {
+        return @"none";
+    }
+    NSMutableArray<NSString *> *list = [NSMutableArray array];
+    for (id item in rows) {
+        if (![item isKindOfClass:[NSDictionary class]]) continue;
+        NSDictionary *row = (NSDictionary *)item;
+        [list addObject:[NSString stringWithFormat:@"%@ [%@]",
+                         row[@"key"] ?: @"?", row[@"state"] ?: @"?"]];
+    }
+    [list sortUsingSelector:@selector(compare:)];
+    return [NSString stringWithFormat:@"%lu row(s): %@",
+            (unsigned long)list.count,
+            [list componentsJoinedByString:@", "]];
+}
+
 /// One-line name for `sessionState`, so the log distinguishes "no session"
 /// from "a session exists but its access token aged out" (which the SDK
 /// rotates; it must never mint a new guest).
@@ -99,37 +124,27 @@ static NSString *SessionStateDescription(Open4IDSessionState state) {
 @property (strong, nonatomic) NSMutableArray<NSString *> *logLines;
 @property (nonatomic, assign) BOOL busy;
 
-/// Last fetched bootstrap (drives the login dialog's provider list).
-@property (strong, nonatomic) Bootstrap *lastBootstrap;
-/// Handle of the currently presented login dialog (close on demand).
-@property (strong, nonatomic) Open4IDLoginDialogHandleObjC *loginDialogHandle;
+/// The optional host bridge: owns the auth client, configuration, bootstrap,
+/// StoreKit store, login dialog, and semantic event stream. Recreated when
+/// any editable configuration field changes (a started bridge's config is
+/// immutable).
+@property (strong, nonatomic, nullable) Open4IDAuthBridge *bridge;
+/// Fingerprint of the editable fields the current bridge was configured with.
+@property (copy, nonatomic, nullable) NSString *bridgeFingerprint;
 
 /// Vertical stack holding every section (Auto Layout driven).
 @property (strong, nonatomic) UIStackView *stackView;
 
-/// Auth-state listener token (unsubscribe closure)
-@property (strong, nonatomic) void (^ _Nullable authListenerUnsubscribe)(void);
-
 /// Payments (App Store). The shop UI is host-owned: one Buy button per row
-/// the SDK's built-in store returns.
+/// the bridge's built-in store returns.
 @property (strong, nonatomic) NSArray<Open4IDStoreProduct *> *shopRows;
 /// Buy button tag → shop row.
 @property (strong, nonatomic) NSMutableDictionary<NSNumber *, Open4IDStoreProduct *> *rowsByTag;
 @property (strong, nonatomic) UIStackView *buyButtonsStack;
-/// SDK namespaces, cached once (stable for the client's lifetime, like the
-/// payments/entitlements namespaces).
-@property (strong, nonatomic) Open4IDPayments *payments;
-@property (strong, nonatomic) Open4IDEntitlements *entitlements;
-/// Unsubscribe handle for the entitlements listener (paid-state label).
-@property (copy, nonatomic) void (^entitlementsUnsubscribe)(void);
-/// Live paid-state row: purchases, the SDK's automatic launch restore, and
-/// sign-in/sign-out all land here through `entitlements.onChanged`.
+/// Live paid-state row: purchases, the bridge's automatic launch restore,
+/// and sign-in/sign-out all land here through the `entitlements.changed`
+/// semantic event.
 @property (strong, nonatomic) UILabel *paidLabel;
-/// The SDK's built-in StoreKit store namespace (SDK 0.6.0
-/// `auth.storeKitPayments()`): catalog → StoreKit products join, the whole
-/// purchase pipeline, the restore proof source, and the Transaction.updates
-/// listener.
-@property (strong, nonatomic) Open4IDStoreKitPayments *paymentsStore;
 
 @end
 
@@ -166,56 +181,11 @@ static NSString *const kDefaultGoogleIosClientId =
 
     [self buildUI];
     [self reloadLog];
-    // The shared client (Google-sign-in subclass).
-    Open4IDAuthClient *client = [(AppDelegate *)[[UIApplication sharedApplication] delegate] authClient];
 
-    // Register the auth-state listener so sign-in/sign-out events update
-    // the UI — this is the ObjC side of the SDK's login-state-changed event.
-    self.authListenerUnsubscribe = [client onAuthStateChanged:^(AuthSession * _Nullable session,
-                                                                 UserInfo * _Nullable user) {
-        if (session) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                self.sessionLabel.text = [NSString stringWithFormat:@"sub=%@ scope=%@",
-                                          session.userId, session.scope];
-                [self appendLog:[NSString stringWithFormat:@"signed in: sub=%@", session.userId]];
-            });
-        } else {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                self.sessionLabel.text = @"not signed in";
-                [self appendLog:@"signed out"];
-            });
-        }
-    }];
-
-    // One event stream (0.8.8). `onEvent` is additive sugar over the typed
-    // listeners in this file: auth, products, entitlements, purchase,
-    // restore, and StoreKit transaction changes arrive in one block on the
-    // callback queue (main by default), so a host that re-publishes SDK
-    // state into its own event bus can delete that plumbing. `message` is a
-    // stable key or a short summary and is always safe to log.
-    __weak typeof(self) weakSelf = self;
-    client.onEvent = ^(Open4IDEvent *event) {
-        __strong typeof(weakSelf) strongSelf = weakSelf;
-        if (!strongSelf) { return; }
-        [strongSelf appendLog:[NSString stringWithFormat:@"event %@", event]];
-        if (event.kind == Open4IDEventKindEntitlements) {
-            strongSelf.paidLabel.text = [NSString stringWithFormat:@"Paid state: %@",
-                PaidStateDescription(strongSelf.entitlements.current)];
-        }
-    };
-
-    // Auto configure + bootstrap on launch (same behavior as the Swift
-    // sibling sample) so a device/simulator launch proves the live path.
+    // Auto configure + bridge start (bootstrap + appOpen) on launch (same
+    // behavior as the Swift sibling sample) so a device/simulator launch
+    // proves the live path.
     [self performAutoLaunch];
-}
-
-- (void)dealloc {
-    if (self.authListenerUnsubscribe) {
-        self.authListenerUnsubscribe();
-    }
-    if (self.entitlementsUnsubscribe) {
-        self.entitlementsUnsubscribe();
-    }
 }
 
 #pragma mark - UI building
@@ -482,94 +452,135 @@ static NSString *const kDefaultGoogleIosClientId =
 
 #pragma mark - Helpers
 
-- (Open4IDAuthClient *)authClient {
-    return [(AppDelegate *)[[UIApplication sharedApplication] delegate] authClient];
-}
-
 - (Open4IDSocialClient *)socialClient {
     return [(AppDelegate *)[[UIApplication sharedApplication] delegate] socialClient];
 }
 
-- (void)configureClientWithError:(NSError * _Nullable * _Nullable)error {
-    Open4IDAuthClient *client = self.authClient;
-    [self.socialClient setGoogleIosClientId:self.googleIosClientIdField.text];
-    [client configureWithAppId:self.appIdField.text
-                     environment:self.environmentField.text
-                 publicSdkKey:self.publicSdkKeyField.text
-                        endpoint:self.endpointField.text
-                    redirectUri:self.redirectUriField.text
-                           scope:nil
-                       bundleId:self.bundleIdField.text
-                          error:error];
-    if (error && *error) return;
-    // The per-app Portal bridges (github/facebook/apple-callback) resolve
-    // against this origin — never resets session state, so it is safe on
-    // every configure (validation errors surface through `error` too).
-    [client setPortalOriginWithPortalOrigin:self.portalOriginField.text error:error];
-    if (error && *error) return;
-    if (!self.payments) {
-        // The namespace objects are stable for the client's lifetime.
-        self.payments = client.payments;
-        self.entitlements = client.entitlements;
-        // Paid state updates itself: purchases, the SDK's automatic launch
-        // restore (once per process, after the first bootstrap with a
-        // payments catalog), and sign-in/sign-out all land here. The
-        // session itself persists by default (Keychain, which outlives the
-        // app sandbox — the same guest account survives a reinstall), so a
-        // package bought in a previous run is active again right after a
-        // relaunch.
-        __weak typeof(self) weakSelf = self;
-        self.entitlementsUnsubscribe = [self.entitlements
-            onChanged:^(EntitlementSnapshot * _Nullable snapshot) {
-            __strong typeof(weakSelf) strongSelf = weakSelf;
-            if (!strongSelf) { return; }
-            dispatch_async(dispatch_get_main_queue(), ^{
-                strongSelf.paidLabel.text = [NSString stringWithFormat:
-                    @"Paid state: %@", PaidStateDescription(snapshot)];
-            });
-        }];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            self.paidLabel.text = [NSString stringWithFormat:@"Paid state: %@",
-                PaidStateDescription(self.entitlements.current)];
-        });
-        // One call enables the whole payment feature: products from the SDK
-        // catalog request, the StoreKit purchase pipeline, the restore proof
-        // source (registered on the payments namespace automatically), and
-        // the Transaction.updates listener.
-        self.paymentsStore = [client storeKitPayments];
-        // Ask-to-buy approvals and cross-device buys complete outside the
-        // Buy button's pipeline; the SDK verifies and finishes them
-        // automatically and reports the outcome here (main queue).
-        self.paymentsStore.onTransactionUpdate = ^(Open4IDPurchaseOutcome *outcome) {
-            __strong typeof(weakSelf) strongSelf = weakSelf;
-            if (!strongSelf) { return; }
-            if (outcome.isVerified) {
-                [strongSelf appendLog:[NSString stringWithFormat:
-                    @"update %@: verified — granted (ask-to-buy approval or "
-                    "cross-device buy); refresh entitlements",
-                    outcome.productId]];
-            } else {
-                [strongSelf appendLog:[NSString stringWithFormat:
-                    @"update %@: %@", outcome.productId, outcome.kind]];
-            }
-        };
-    }
+/// Fingerprint of every editable configuration field. A started bridge's
+/// configuration is immutable, so any change tears it down and recreates it
+/// on the next action.
+- (NSString *)configurationFingerprint {
+    NSArray<NSString *> *values = @[
+        self.appIdField.text ?: @"",
+        self.environmentField.text ?: @"",
+        self.publicSdkKeyField.text ?: @"",
+        self.endpointField.text ?: @"",
+        self.portalOriginField.text ?: @"",
+        self.redirectUriField.text ?: @"",
+        self.bundleIdField.text ?: @"",
+        self.googleIosClientIdField.text ?: @"",
+    ];
+    return [values componentsJoinedByString:@"\n"];
 }
 
-- (void)runAction:(void (^ _Nullable)(NSError * _Nullable))action {
+/// Builds a fresh bridge with the current field values, the app-local Google
+/// provider, the presenter resolver (key-window anchor is set inside the
+/// bridge from the presenter's view), and the semantic event sink.
+- (Open4IDAuthBridge *)makeBridge {
+    Open4IDAuthBridgeConfiguration *config =
+        [[Open4IDAuthBridgeConfiguration alloc]
+            initWithAppId:self.appIdField.text ?: @""
+              environment:self.environmentField.text ?: @""
+             publicSdkKey:self.publicSdkKeyField.text ?: @""
+                 endpoint:self.endpointField.text
+             portalOrigin:self.portalOriginField.text
+              redirectUri:self.redirectUriField.text ?: @""
+                 bundleId:self.bundleIdField.text];
+    [self.socialClient setGoogleIosClientId:self.googleIosClientIdField.text ?: @""];
+    config.googleAuthorizationProvider = self.socialClient;
+    __weak typeof(self) weakSelf = self;
+    config.presenterProvider = ^UIViewController * _Nullable {
+        return weakSelf;
+    };
+    Open4IDAuthBridge *bridge = [[Open4IDAuthBridge alloc] initWithConfiguration:config];
+    bridge.onEvent = ^(NSString *event, NSDictionary<NSString *, id> *payload) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) { return; }
+        [strongSelf handleBridgeEvent:event payload:payload];
+    };
+    return bridge;
+}
+
+/// Semantic bridge events → log console, session label, and paid-state row.
+- (void)handleBridgeEvent:(NSString *)event payload:(NSDictionary<NSString *, id> *)payload {
+    OnMain(^{
+        [self appendLog:[NSString stringWithFormat:@"event %@ %@", event, payload]];
+        if ([event isEqualToString:Open4IDAuthBridgeEvents.bootstrapSucceeded]) {
+            Bootstrap *bootstrap = [self.bridge getBootstrap];
+            if (bootstrap) {
+                [self appendLog:[NSString stringWithFormat:@"bootstrap ok: app=%@ google=%@",
+                                 bootstrap.displayName ?: bootstrap.appId,
+                                 bootstrap.login.google.enabled ? @"true" : @"false"]];
+            }
+        } else if ([event isEqualToString:Open4IDAuthBridgeEvents.bootstrapFailed]) {
+            [self appendLog:[NSString stringWithFormat:@"bootstrap failed: %@",
+                             payload[@"key"] ?: @"unknown error"]];
+        } else if ([event isEqualToString:Open4IDAuthBridgeEvents.stateChanged]) {
+            if ([payload[@"signedIn"] boolValue]) {
+                AuthSession *session = [self.bridge getSession];
+                self.sessionLabel.text = [NSString stringWithFormat:@"sub=%@ scope=%@",
+                                          payload[@"userId"] ?: session.userId ?: @"-",
+                                          session.scope ?: @"-"];
+            } else {
+                self.sessionLabel.text = @"not signed in";
+            }
+        } else if ([event isEqualToString:Open4IDAuthBridgeEvents.signedIn]) {
+            [self appendLog:[NSString stringWithFormat:@"signed in: sub=%@",
+                             payload[@"userId"] ?: @"-"]];
+        } else if ([event isEqualToString:Open4IDAuthBridgeEvents.signedOut]) {
+            [self appendLog:@"signed out"];
+        } else if ([event isEqualToString:Open4IDAuthBridgeEvents.entitlementsChanged]) {
+            self.paidLabel.text = [NSString stringWithFormat:@"Paid state: %@",
+                                   PaidStateDescriptionFromPayload(payload)];
+        }
+    });
+}
+
+/// Refreshes the paid-state label from the bridge client's current snapshot
+/// (cached paid state may already be hydrated before the listener fires).
+- (void)updatePaidStateFromBridge {
+    if (!self.bridge || !self.bridge.client) return;
+    EntitlementSnapshot *snapshot = self.bridge.client.entitlements.current;
+    self.paidLabel.text = [NSString stringWithFormat:@"Paid state: %@",
+                           PaidStateDescription(snapshot)];
+}
+
+/// Applies the editable fields, starting or restarting the bridge as needed;
+/// then runs `action` with a started bridge. `startWithCompletion:` is
+/// idempotent and only bootstraps when starting fresh, so an already-started
+/// bridge completes immediately.
+- (void)runAction:(void (^ _Nullable)(Open4IDAuthBridge * _Nullable))action {
     if (self.busy) return;
     self.busy = YES;
 
-    NSError *configureError = nil;
-    [self configureClientWithError:&configureError];
-    if (configureError) {
-        self.busy = NO;
-        [self appendLog:[NSString stringWithFormat:@"configure failed: %@", configureError.userInfo[@"key"] ?: configureError.localizedDescription]];
-        return;
+    NSString *fingerprint = [self configurationFingerprint];
+    if (self.bridge && ![fingerprint isEqualToString:self.bridgeFingerprint ?: @""]) {
+        [self.bridge reset];
+        self.bridge = nil;
+        self.bridgeFingerprint = nil;
+        self.shopRows = @[];
+        [self rebuildBuyButtons];
+        self.paidLabel.text = @"Paid state: unknown (not fetched)";
+        [self appendLog:@"configuration changed — bridge reset"];
     }
-
-    action(configureError);
-    self.busy = NO;
+    if (!self.bridge) {
+        self.bridge = [self makeBridge];
+    }
+    Open4IDAuthBridge *bridge = self.bridge;
+    [bridge startWithCompletion:^(NSError * _Nullable error) {
+        OnMain(^{
+            if (error) {
+                self.busy = NO;
+                [self appendLog:[NSString stringWithFormat:@"configure failed: %@",
+                                 error.userInfo[@"key"] ?: error.localizedDescription]];
+                return;
+            }
+            self.bridgeFingerprint = fingerprint;
+            [self updatePaidStateFromBridge];
+            self.busy = NO;
+            if (action) action(bridge);
+        });
+    }];
 }
 
 - (void)appendLog:(NSString *)line {
@@ -589,36 +600,16 @@ static NSString *const kDefaultGoogleIosClientId =
 #pragma mark - Auto launch
 
 - (void)performAutoLaunch {
-    [self runAction:^(NSError * _Nullable error) {
-        if (error) return;
-
-        Open4IDAuthClient *client = self.authClient;
+    [self runAction:^(Open4IDAuthBridge * _Nullable bridge) {
+        if (!bridge) return;
         // App-open analytics: one fire-and-forget cold-start ping per
         // launch feeds the dashboard's opens/devices. It never fails the
-        // caller (the completion runs on every path), so the startup path
-        // stays untouched. The configure in runAction: authorizes it
-        // (public SDK key, exactly like bootstrap).
-        [client appOpen:^{
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self appendLog:@"appOpen ping sent (fire-and-forget)"];
-            });
-        }];
-        [client bootstrap:^(Bootstrap * _Nullable bootstrap, NSError * _Nullable err) {
-            if (err) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [self appendLog:[NSString stringWithFormat:@"bootstrap failed: %@",
-                                     err.userInfo[@"key"] ?: err.localizedDescription]];
-                });
-                return;
-            }
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self appendLog:[NSString stringWithFormat:@"bootstrap ok: app=%@ google=%@",
-                                 bootstrap.displayName ?: bootstrap.appId,
-                                 bootstrap.login.google.enabled ? @"true" : @"false"]];
-                self.lastBootstrap = bootstrap;
-                [self runAutotestIfRequested];
-            });
-        }];
+        // caller, so the startup path stays untouched. The bridge config
+        // authorizes it (public SDK key, exactly like bootstrap); bootstrap
+        // already ran inside startWithCompletion:.
+        [bridge appOpen];
+        [self appendLog:@"appOpen ping sent (fire-and-forget)"];
+        [self runAutotestIfRequested];
     }];
 }
 
@@ -665,7 +656,10 @@ static NSString *const kDefaultGoogleIosClientId =
                     if (row.isResolvable) {
                         [self appendLog:[NSString stringWithFormat:
                             @"autotest: buying %@", row.product.productId]];
-                        [self buyRow:row];
+                        Open4IDAuthBridge *bridge = self.bridge;
+                        if (bridge) {
+                            [self buyRow:row bridge:bridge];
+                        }
                         return;
                     }
                 }
@@ -682,9 +676,18 @@ static NSString *const kDefaultGoogleIosClientId =
 /// means "signed in"), and `hasStoredSession` says whether a previous run
 /// persisted a session (the Keychain default survives a reinstall).
 - (void)tapStart {
-    [self runAction:^(NSError * _Nullable error) {
-        if (error) return;
-        Open4IDAuthClient *client = self.authClient;
+    [self runAction:^(Open4IDAuthBridge * _Nullable bridge) {
+        if (!bridge) return;
+        Open4IDAuthClient *client = bridge.client;
+        if (!client) return;
+        // The bridge's startWithCompletion: already configured the client
+        // and bootstrapped. Its public `client` is the documented host seam
+        // for flows the bridge does not wrap; client.start additionally
+        // awaits launch hydration and signs in as guest when nothing was
+        // restored. `sessionState` is the honest branch (an expired token
+        // still means "signed in"), and `hasStoredSession` says whether a
+        // previous run persisted a session (the Keychain default survives a
+        // reinstall).
         [client start:^(AuthSession * _Nullable session, NSError * _Nullable error) {
             OnMain(^{
                 if (error) {
@@ -692,44 +695,30 @@ static NSString *const kDefaultGoogleIosClientId =
                         error.userInfo[@"key"] ?: error.localizedDescription]];
                     return;
                 }
-                // start() also bootstraps, so the login dialog's provider
-                // list comes from the snapshot it loaded.
-                self.lastBootstrap = [client getBootstrap];
                 [self appendLog:[NSString stringWithFormat:
                     @"start ok: state=%@ sub=%@ stored=%@",
-                    SessionStateDescription(client.sessionState),
+                    SessionStateDescription(bridge.sessionState),
                     session.userId ?: @"-",
-                    [client hasStoredSession] ? @"true" : @"false"]];
+                    [bridge hasStoredSession] ? @"true" : @"false"]];
             });
         }];
     }];
 }
 
 - (void)tapLoadBootstrap {
-    [self runAction:^(NSError * _Nullable error) {
-        if (error) return;
-        [self.authClient bootstrap:^(Bootstrap * _Nullable bootstrap, NSError * _Nullable err) {
-            if (err) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [self appendLog:[NSString stringWithFormat:@"bootstrap failed: %@",
-                                     err.userInfo[@"key"] ?: err.localizedDescription]];
-                });
-                return;
-            }
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self appendLog:[NSString stringWithFormat:@"bootstrap ok: app=%@ google=%@",
-                                 bootstrap.displayName ?: bootstrap.appId,
-                                 bootstrap.login.google.enabled ? @"true" : @"false"]];
-                self.lastBootstrap = bootstrap;
-            });
-        }];
+    [self runAction:^(Open4IDAuthBridge * _Nullable bridge) {
+        if (!bridge) return;
+        // Success/failure logs come from the bridge's semantic events
+        // (`auth.bootstrapSucceeded` / `auth.bootstrapFailed`).
+        [bridge bootstrapWithCompletion:^(NSError * _Nullable error) {}];
     }];
 }
 
 - (void)tapSignInGoogle {
-    [self runAction:^(NSError * _Nullable error) {
-        if (error) return;
-        [self.authClient signInWithGoogle:^(AuthSession * _Nullable session, NSError * _Nullable err) {
+    [self runAction:^(Open4IDAuthBridge * _Nullable bridge) {
+        Open4IDAuthClient *client = bridge.client;
+        if (!client) return;
+        [client signInWithGoogle:^(AuthSession * _Nullable session, NSError * _Nullable err) {
             if (err) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [self appendLog:[NSString stringWithFormat:@"google failed: %@",
@@ -746,30 +735,28 @@ static NSString *const kDefaultGoogleIosClientId =
 }
 
 - (void)tapContinueAsGuest {
-    [self runAction:^(NSError * _Nullable error) {
-        if (error) return;
-        [self.authClient continueAsGuest:^(AuthSession * _Nullable session, NSError * _Nullable err) {
+    [self runAction:^(Open4IDAuthBridge * _Nullable bridge) {
+        if (!bridge) return;
+        [bridge continueAsGuestWithCompletion:^(AuthSession * _Nullable session,
+                                                NSError * _Nullable err) {
             if (err) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [self appendLog:[NSString stringWithFormat:@"guest failed: %@",
-                                     err.userInfo[@"key"] ?: err.localizedDescription]];
-                });
+                [self appendLog:[NSString stringWithFormat:@"guest failed: %@",
+                                 err.userInfo[@"key"] ?: err.localizedDescription]];
                 return;
             }
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self appendLog:[NSString stringWithFormat:@"guest ok: sub=%@ scope=%@",
-                                 session.userId, session.scope]];
-            });
+            [self appendLog:[NSString stringWithFormat:@"guest ok: sub=%@ scope=%@",
+                             session.userId, session.scope]];
         }];
     }];
 }
 
 - (void)tapSignInGitHub {
-    [self runAction:^(NSError * _Nullable error) {
-        if (error) return;
-        [self.authClient signInWithGitHubWithCallbackUri:nil
-                                               completion:^(AuthSession * _Nullable session,
-                                                            NSError * _Nullable err) {
+    [self runAction:^(Open4IDAuthBridge * _Nullable bridge) {
+        Open4IDAuthClient *client = bridge.client;
+        if (!client) return;
+        [client signInWithGitHubWithCallbackUri:nil
+                                     completion:^(AuthSession * _Nullable session,
+                                                  NSError * _Nullable err) {
             if (err) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [self appendLog:[NSString stringWithFormat:@"github failed: %@",
@@ -786,32 +773,34 @@ static NSString *const kDefaultGoogleIosClientId =
 }
 
 - (void)tapSignInFacebook {
-    [self runAction:^(NSError * _Nullable error) {
-        if (error) return;
-        [self.authClient signInWithFacebookWithCallbackUri:nil
-                                                completion:^(AuthSession * _Nullable session,
-                                                             NSError * _Nullable err) {
+    [self runAction:^(Open4IDAuthBridge * _Nullable bridge) {
+        Open4IDAuthClient *client = bridge.client;
+        if (!client) return;
+        [client signInWithFacebookWithCallbackUri:nil
+                                      completion:^(AuthSession * _Nullable session,
+                                                   NSError * _Nullable err) {
             if (err) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [self appendLog:[NSString stringWithFormat:@"facebook failed: %@",
-                                      err.userInfo[@"key"] ?: err.localizedDescription]];
+                                     err.userInfo[@"key"] ?: err.localizedDescription]];
                 });
                 return;
             }
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self appendLog:[NSString stringWithFormat:@"facebook ok: sub=%@ scope=%@",
-                                  session.userId, session.scope]];
+                                 session.userId, session.scope]];
             });
         }];
     }];
 }
 
 - (void)tapSignInApple {
-    [self runAction:^(NSError * _Nullable error) {
-        if (error) return;
-        [self.authClient signInWithAppleWithReturnUri:nil
-                                            completion:^(AuthSession * _Nullable session,
-                                                         NSError * _Nullable err) {
+    [self runAction:^(Open4IDAuthBridge * _Nullable bridge) {
+        Open4IDAuthClient *client = bridge.client;
+        if (!client) return;
+        [client signInWithAppleWithReturnUri:nil
+                                  completion:^(AuthSession * _Nullable session,
+                                               NSError * _Nullable err) {
             if (err) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [self appendLog:[NSString stringWithFormat:@"apple failed: %@",
@@ -828,70 +817,59 @@ static NSString *const kDefaultGoogleIosClientId =
 }
 
 - (void)tapRefreshSession {
-    [self runAction:^(NSError * _Nullable error) {
-        if (error) return;
-        [self.authClient refresh:^(AuthSession * _Nullable session, NSError * _Nullable err) {
+    [self runAction:^(Open4IDAuthBridge * _Nullable bridge) {
+        if (!bridge) return;
+        [bridge refreshWithCompletion:^(AuthSession * _Nullable session, NSError * _Nullable err) {
             if (err) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [self appendLog:[NSString stringWithFormat:@"refresh failed: %@",
-                                     err.userInfo[@"key"] ?: err.localizedDescription]];
-                });
+                [self appendLog:[NSString stringWithFormat:@"refresh failed: %@",
+                                 err.userInfo[@"key"] ?: err.localizedDescription]];
                 return;
             }
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self appendLog:[NSString stringWithFormat:@"refresh ok: sub=%@", session.userId]];
-            });
+            [self appendLog:[NSString stringWithFormat:@"refresh ok: sub=%@", session.userId]];
         }];
     }];
 }
 
 - (void)tapSignInPassword {
-    [self runAction:^(NSError * _Nullable error) {
-        if (error) return;
-        [self.authClient signInWithPasswordWithEmail:self.emailField.text
-                                              password:self.passwordField.text
-                                        completion:^(AuthSession * _Nullable session,
-                                                     NSError * _Nullable err) {
+    [self runAction:^(Open4IDAuthBridge * _Nullable bridge) {
+        if (!bridge) return;
+        [bridge signInWithPasswordWithEmail:self.emailField.text
+                                   password:self.passwordField.text
+                                 completion:^(AuthSession * _Nullable session,
+                                              NSError * _Nullable err) {
             if (err) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [self appendLog:[NSString stringWithFormat:@"sign-in failed: %@",
-                                     err.userInfo[@"key"] ?: err.localizedDescription]];
-                });
+                [self appendLog:[NSString stringWithFormat:@"sign-in failed: %@",
+                                 err.userInfo[@"key"] ?: err.localizedDescription]];
                 return;
             }
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self appendLog:[NSString stringWithFormat:@"sign-in ok: sub=%@ scope=%@",
-                                 session.userId, session.scope]];
-            });
+            [self appendLog:[NSString stringWithFormat:@"sign-in ok: sub=%@ scope=%@",
+                             session.userId, session.scope]];
         }];
     }];
 }
 
 - (void)tapRegister {
-    [self runAction:^(NSError * _Nullable error) {
-        if (error) return;
-        [self.authClient registerWithEmail:self.emailField2.text
-                                  password:self.passwordField.text
-                                completion:^(NSError * _Nullable err) {
+    [self runAction:^(Open4IDAuthBridge * _Nullable bridge) {
+        if (!bridge) return;
+        [bridge registerWithEmail:self.emailField2.text
+                         password:self.passwordField.text
+                       completion:^(NSError * _Nullable err) {
             if (err) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [self appendLog:[NSString stringWithFormat:@"register failed: %@",
-                                     err.userInfo[@"key"] ?: err.localizedDescription]];
-                });
+                [self appendLog:[NSString stringWithFormat:@"register failed: %@",
+                                 err.userInfo[@"key"] ?: err.localizedDescription]];
                 return;
             }
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self appendLog:@"register ok: verification email sent (generic response)"];
-            });
+            [self appendLog:@"register ok: verification email sent (generic response)"];
         }];
     }];
 }
 
 - (void)tapRequestReset {
-    [self runAction:^(NSError * _Nullable error) {
-        if (error) return;
-        [self.authClient requestPasswordResetWithEmail:self.emailField2.text
-                                              completion:^(NSError * _Nullable err) {
+    [self runAction:^(Open4IDAuthBridge * _Nullable bridge) {
+        Open4IDAuthClient *client = bridge.client;
+        if (!client) return;
+        [client requestPasswordResetWithEmail:self.emailField2.text
+                                   completion:^(NSError * _Nullable err) {
             if (err) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [self appendLog:[NSString stringWithFormat:@"reset failed: %@",
@@ -915,9 +893,14 @@ static NSString *const kDefaultGoogleIosClientId =
 /// on a device). The shop UI stays this sample's job — one Buy button per
 /// row, exactly like a game renders its own.
 - (void)tapLoadShop {
-    [self runAction:^(NSError * _Nullable error) {
-        if (error) return;
-        PaymentCatalog *catalog = [self.payments products];
+    [self runAction:^(Open4IDAuthBridge * _Nullable bridge) {
+        if (!bridge) return;
+        PaymentCatalog *catalog = bridge.client.payments.products;
+        Open4IDStoreKitPayments *store = [bridge storeKitStore];
+        if (!store) {
+            [self appendLog:@"failed: store not available"];
+            return;
+        }
         NSMutableArray<NSString *> *rows = [NSMutableArray array];
         if (catalog.enabled) {
             for (PaymentProduct *product in catalog.products) {
@@ -930,7 +913,7 @@ static NSString *const kDefaultGoogleIosClientId =
             @"payments catalog: enabled=%d rows=[%@]",
             catalog.enabled, [rows componentsJoinedByString:@" "]]];
         __weak typeof(self) weakSelf = self;
-        [self.paymentsStore
+        [store
             loadProducts:^(NSArray<Open4IDStoreProduct *> * _Nullable products,
                            NSError * _Nullable err) {
             __strong typeof(weakSelf) strongSelf = weakSelf;
@@ -956,26 +939,27 @@ static NSString *const kDefaultGoogleIosClientId =
     }];
 }
 
-/// One Buy button: the SDK's built-in store runs the whole pipeline
+/// One Buy button: the bridge's built-in store runs the whole pipeline
 /// (StoreKit sheet → JWS proof → verify → finish); this sample only renders
-/// the outcome, like a game would.
+/// the outcome and the bridge re-publishes `payment.result` events.
 - (void)tapBuyRow:(UIButton *)sender {
     Open4IDStoreProduct *row = self.rowsByTag[@(sender.tag)];
     if (!row) return;
-    [self runAction:^(NSError * _Nullable error) {
-        if (error) return;
-        [self buyRow:row];
+    [self runAction:^(Open4IDAuthBridge * _Nullable bridge) {
+        if (!bridge) return;
+        [self buyRow:row bridge:bridge];
     }];
 }
 
-- (void)buyRow:(Open4IDStoreProduct *)row {
-    // The row in hand is exactly what the user clicked — pass it as-is so
-    // the pipeline never re-looks it up against a possibly stale snapshot.
+- (void)buyRow:(Open4IDStoreProduct *)row bridge:(Open4IDAuthBridge *)bridge {
+    // The row in hand is exactly what the user clicked — pass its product
+    // id as-is so the pipeline never re-looks it up against a possibly stale
+    // snapshot.
     __weak typeof(self) weakSelf = self;
-    [self.paymentsStore
-        purchase:row.product
-        completion:^(Open4IDPurchaseOutcome * _Nullable outcome,
-                     NSError * _Nullable error) {
+    [bridge
+        purchaseProduct:row.product.productId
+           completion:^(Open4IDPurchaseOutcome * _Nullable outcome,
+                        NSError * _Nullable error) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
         OnMain(^{
         if (error) {
@@ -1055,12 +1039,12 @@ static NSString *const kDefaultGoogleIosClientId =
 /// silently restoring nothing. A dismissed sheet is a typed error
 /// (`client.payment.store_sign_in_cancelled`), never "verified=0".
 - (void)tapRestorePurchases {
-    [self runAction:^(NSError * _Nullable error) {
-        if (error) return;
+    [self runAction:^(Open4IDAuthBridge * _Nullable bridge) {
+        if (!bridge) return;
         __weak typeof(self) weakSelf = self;
-        [self.paymentsStore
-            restoreInteractive:^(RestoreResult * _Nullable result,
-                                 NSError * _Nullable err) {
+        [bridge
+            restorePurchasesInteractiveWithCompletion:^(RestoreResult * _Nullable result,
+                                                        NSError * _Nullable err) {
             __strong typeof(weakSelf) strongSelf = weakSelf;
             OnMain(^{
             if (err) {
@@ -1086,12 +1070,11 @@ static NSString *const kDefaultGoogleIosClientId =
 }
 
 - (void)tapEntitlements {
-    [self runAction:^(NSError * _Nullable error) {
-        if (error) return;
+    [self runAction:^(Open4IDAuthBridge * _Nullable bridge) {
+        if (!bridge) return;
         __weak typeof(self) weakSelf = self;
-        [self.entitlements
-            refresh:^(EntitlementSnapshot * _Nullable snapshot,
-                      NSError * _Nullable err) {
+        [bridge refreshEntitlementsWithCompletion:^(EntitlementSnapshot * _Nullable snapshot,
+                                                    NSError * _Nullable err) {
             __strong typeof(weakSelf) strongSelf = weakSelf;
             OnMain(^{
             if (err) {
@@ -1099,6 +1082,8 @@ static NSString *const kDefaultGoogleIosClientId =
                     @"failed: %@", DescribeError(err)]];
                 return;
             }
+            strongSelf.paidLabel.text = [NSString stringWithFormat:@"Paid state: %@",
+                                         PaidStateDescription(snapshot)];
             NSMutableArray<NSString *> *list = [NSMutableArray array];
             for (Entitlement *entitlement in snapshot.entitlements) {
                 [list addObject:[NSString stringWithFormat:
@@ -1146,91 +1131,60 @@ static NSString *const kDefaultGoogleIosClientId =
 
 #pragma mark - Login UI (SDK phase 13)
 
-/// Mirrors the Swift sibling's `prepareLoginUI()` + present: the ObjC
-/// facade binds a fresh `Open4IDAuthViewModel` to the live client and the
-/// last bootstrap before the dialog opens (Android `setAuthClient` +
-/// `setBootstrap`), then presents the same centered-card dialog. The
-/// client was configured + bootstrapped by the auto-launch, so provider
-/// availability matches the headless buttons above.
+/// The bridge owns the login dialog: `showLogin` binds the last bootstrap,
+/// resolves the presenter through `configuration.presenterProvider`, and
+/// presents the same centered-card dialog. Sign-in/sign-out/delete outcomes
+/// arrive through `onEvent` (`auth.signedIn`, `auth.signedOut`,
+/// `auth.accountDeleted`).
 - (void)tapOpenLoginDialog {
-    [self appendLog:@"login ui: opening dialog"];
-    self.loginDialogHandle = [Open4IDLoginDialogObjC
-        showOn:self
-        client:self.authClient
-        bootstrap:self.lastBootstrap
-        localeTag:@"en"
-        dismissOnSignIn:YES
-        onSignedIn:^(NSString *provider) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self appendLog:
-                    [NSString stringWithFormat:@"login ui: signed in provider=%@", provider]];
-            });
-        }
-        onSignedOut:^{
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self appendLog:@"login ui: signed out"];
-            });
-        }
-        onAccountDeleted:^{
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self appendLog:@"login ui: account deleted"];
-            });
-        }];
+    [self runAction:^(Open4IDAuthBridge * _Nullable bridge) {
+        if (!bridge) return;
+        [self appendLog:@"login ui: opening dialog"];
+        [bridge showLogin];
+    }];
 }
 
 - (void)tapGetUser {
-    [self runAction:^(NSError * _Nullable error) {
-        if (error) return;
-        [self.authClient getUser:^(UserInfo * _Nullable user, NSError * _Nullable err) {
+    [self runAction:^(Open4IDAuthBridge * _Nullable bridge) {
+        if (!bridge) return;
+        [bridge getUserWithCompletion:^(UserInfo * _Nullable user, NSError * _Nullable err) {
             if (err) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [self appendLog:[NSString stringWithFormat:@"get-user failed: %@",
-                                     err.userInfo[@"key"] ?: err.localizedDescription]];
-                });
+                [self appendLog:[NSString stringWithFormat:@"get-user failed: %@",
+                                 err.userInfo[@"key"] ?: err.localizedDescription]];
                 return;
             }
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self appendLog:[NSString stringWithFormat:@"user: sub=%@%@ verified=%@",
-                                 user.sub,
-                                 user.email ? [NSString stringWithFormat:@" email=%@", user.email] : @"",
-                                 user.emailVerified ? @"true" : @"false"]];
-            });
+            [self appendLog:[NSString stringWithFormat:@"user: sub=%@%@ verified=%@",
+                             user.sub,
+                             user.email ? [NSString stringWithFormat:@" email=%@", user.email] : @"",
+                             user.emailVerified ? @"true" : @"false"]];
         }];
     }];
 }
 
 - (void)tapSignOut {
-    [self runAction:^(NSError * _Nullable error) {
-        if (error) return;
-        [self.authClient signOut:^(NSError * _Nullable err) {
+    [self runAction:^(Open4IDAuthBridge * _Nullable bridge) {
+        if (!bridge) return;
+        [bridge signOutWithCompletion:^(NSError * _Nullable err) {
             if (err) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [self appendLog:[NSString stringWithFormat:@"sign-out failed: %@",
-                                     err.userInfo[@"key"] ?: err.localizedDescription]];
-                });
+                [self appendLog:[NSString stringWithFormat:@"sign-out failed: %@",
+                                 err.userInfo[@"key"] ?: err.localizedDescription]];
                 return;
             }
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self appendLog:@"signed out"];
-            });
+            [self appendLog:@"signed out"];
         }];
     }];
 }
 
 - (void)tapDeleteAccount {
-    [self runAction:^(NSError * _Nullable error) {
-        if (error) return;
-        [self.authClient deleteAccount:^(NSError * _Nullable err) {
+    [self runAction:^(Open4IDAuthBridge * _Nullable bridge) {
+        if (!bridge) return;
+        [bridge deleteAccountWithCompletion:^(NSError * _Nullable err) {
             if (err) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [self appendLog:[NSString stringWithFormat:@"delete failed: %@",
-                                     err.userInfo[@"key"] ?: err.localizedDescription]];
-                });
+                [self appendLog:[NSString stringWithFormat:@"delete failed: %@",
+                                 err.userInfo[@"key"] ?: err.localizedDescription]];
                 return;
             }
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self appendLog:@"account deleted"];
-            });
+            [self appendLog:@"account deleted"];
         }];
     }];
 }

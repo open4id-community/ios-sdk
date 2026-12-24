@@ -14,6 +14,7 @@
 		BB00000000000000000000B7 /* SceneDelegate.m in Sources */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000A9 /* SceneDelegate.m */; };
 		BB00000000000000000000B5 /* Open4IDSDK-1.2.0.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000AB /* Open4IDSDK-1.2.0.xcframework */; };
 		BB00000000000000000000B6 /* GoogleSignIn in Frameworks */ = {isa = PBXBuildFile; productRef = BB000000000000000000000E /* GoogleSignIn */; };
+		BB00000000000000000000B8 /* Open4IDAuthBridge-1.2.0.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000AC /* Open4IDAuthBridge-1.2.0.xcframework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -28,7 +29,9 @@
 		BB00000000000000000000A9 /* SceneDelegate.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SceneDelegate.m; sourceTree = "<group>"; };
 		BB00000000000000000000AA /* SceneDelegate.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SceneDelegate.h; sourceTree = "<group>"; };
 		BB00000000000000000000AB /* Open4IDSDK-1.2.0.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = ../../Open4IDSDK-1.2.0.xcframework; sourceTree = "<group>"; };
+		BB00000000000000000000AC /* Open4IDAuthBridge-1.2.0.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = ../../Open4IDAuthBridge-1.2.0.xcframework; sourceTree = "<group>"; };
 		BB00000000000000000000AD /* module.modulemap */ = {isa = PBXFileReference; lastKnownFileType = text; name = module.modulemap; path = Open4IDSDKModule/module.modulemap; sourceTree = "<group>"; };
+		BB00000000000000000000AE /* module.modulemap */ = {isa = PBXFileReference; lastKnownFileType = text; name = module.modulemap; path = Open4IDAuthBridgeModule/module.modulemap; sourceTree = "<group>"; };
 		BB00000000000000000000C1 /* ios-sdk-minimal-objc.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ios-sdk-minimal-objc.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -38,6 +41,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				BB00000000000000000000B5 /* Open4IDSDK-1.2.0.xcframework in Frameworks */,
+				BB00000000000000000000B8 /* Open4IDAuthBridge-1.2.0.xcframework in Frameworks */,
 				BB00000000000000000000B6 /* GoogleSignIn in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -50,6 +54,7 @@
 			children = (
 				BB00000000000000000000F2 /* ios-sdk-minimal-objc */,
 				BB00000000000000000000AB /* Open4IDSDK-1.2.0.xcframework */,
+				BB00000000000000000000AC /* Open4IDAuthBridge-1.2.0.xcframework */,
 				BB00000000000000000000F3 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -68,6 +73,7 @@
 				BB00000000000000000000A9 /* SceneDelegate.m */,
 				BB00000000000000000000AA /* SceneDelegate.h */,
 				BB00000000000000000000AD /* module.modulemap */,
+				BB00000000000000000000AE /* module.modulemap */,
 			);
 			name = ios-sdk-minimal-objc;
 			sourceTree = "<group>";
@@ -204,6 +210,7 @@
 				OTHER_CFLAGS = (
 					"$(inherited)",
 					"-fmodule-map-file=$(PROJECT_DIR)/Open4IDSDKModule/module.modulemap",
+					"-fmodule-map-file=$(PROJECT_DIR)/Open4IDAuthBridgeModule/module.modulemap",
 				);
 				OTHER_LDFLAGS = (
 					"$(inherited)",
@@ -234,6 +241,7 @@
 				OTHER_CFLAGS = (
 					"$(inherited)",
 					"-fmodule-map-file=$(PROJECT_DIR)/Open4IDSDKModule/module.modulemap",
+					"-fmodule-map-file=$(PROJECT_DIR)/Open4IDAuthBridgeModule/module.modulemap",
 				);
 				OTHER_LDFLAGS = (
 					"$(inherited)",

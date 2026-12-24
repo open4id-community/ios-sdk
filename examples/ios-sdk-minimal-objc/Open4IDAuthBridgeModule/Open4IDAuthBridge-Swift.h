@@ -1,0 +1,1 @@
+../../../Open4IDAuthBridge-1.2.0.xcframework/ios-arm64_x86_64-simulator/Headers/Open4IDAuthBridge-Swift.h
