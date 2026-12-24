@@ -48,6 +48,11 @@ The monorepo tags every release `ios-v<version>` (lineage marker).
   result payload mapping, entitlements change, main-queue delivery,
   reset/restart) and `Open4IDAuthBridgeObjCIntegrationTests` (4 pure-ObjC
   compile/integration tests of the public header).
+- **Example**: the pure-ObjC `examples/ios-sdk-minimal-objc` now consumes
+  `Open4IDAuthBridge` (semantic events, injected `Open4IDSocialClient` Google
+  provider, `bridge.client` host seams, bridge-owned StoreKit payments) and
+  the published mirror variant uses extracted XCFrameworks plus an adapter
+  module map; the Swift `ios-sdk-minimal` stays a direct raw-SDK reference.
 
 ## 1.1.1 (2026-12-05)
 
