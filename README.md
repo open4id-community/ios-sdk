@@ -12,6 +12,14 @@ client; no provider credentials or OAuth secrets ever reach the app.
 
 ## Status (2026-10-17)
 
+**Released 2026-12-24: iOS/macOS SDK 1.2.0** — optional additive
+`Open4IDAuthBridge` product (source target and a matching prebuilt binary
+asset): a lifecycle-aware host bridge over `Open4IDSDK` for configuration,
+bootstrap, login dialog, deep links, sessions, payments, entitlements,
+tracking, and semantic events, with the host-injected Google authorization
+provider seam and no ads/UMP dependency. The existing `Open4IDSDK` product
+and APIs are unchanged.
+
 **Released 2026-12-05: iOS/macOS SDK 1.1.1** — installation registration and
 version telemetry: `bootstrap()` now sends the locally minted `device_id` so
 the dashboard counts installs even without an app-open ping, and every Core
@@ -191,6 +199,61 @@ social sign-in round-trips with verified emails, and account deletion.
   the DeviceCheck fallback policy stays an open question with the Product
   Owner.
 
+## Open4IDAuthBridge (optional host bridge)
+
+`sdks/ios` also ships an **optional** `Open4IDAuthBridge` product
+(`Sources/Open4IDAuthBridge`) — an Objective-C-first Swift target that owns
+the `Open4IDAuthClient` lifecycle for hosts that would otherwise copy the
+same orchestration (the pattern every game integration used): configuration,
+bootstrap with the built-in StoreKit store created **before** bootstrap,
+login dialog presentation through `Open4IDLoginDialogObjC`, callback URL
+handling (with a pending queue for URLs received before `start`), guest /
+password / register / refresh / sign-out / delete, session and user getters,
+publisher tracking, passive and interactive restore, purchases, and
+entitlement checks. It is additive: the existing `Open4IDSDK` product and
+every Swift API are unchanged, and the bridge adds no GoogleSignIn, Google
+Mobile Ads, or UMP dependency — the host injects its own Google
+authorization-code provider through the core SDK's
+`Open4IDGoogleAuthorizationCodeProviding` seam.
+
+```objc
+Open4IDAuthBridgeConfiguration *config =
+    [[Open4IDAuthBridgeConfiguration alloc]
+        initWithAppId:@"app_..." environment:@"production"
+         publicSdkKey:@"sdk_pk_..." endpoint:nil portalOrigin:nil
+          redirectUri:@"com.example.game://open4id/callback"
+             bundleId:@"com.example.game"];
+config.googleAuthorizationProvider = myGoogleProvider;  // host-owned
+config.presenterProvider = ^UIViewController *{ return topVC(); };
+
+Open4IDAuthBridge *bridge = [[Open4IDAuthBridge alloc] initWithConfiguration:config];
+bridge.onEvent = ^(NSString *event, NSDictionary *payload) {
+    // "auth.bootstrapSucceeded", "auth.signedIn", "auth.stateChanged",
+    // "auth.signedOut", "auth.accountDeleted", "auth.registered",
+    // "auth.error", "entitlements.changed", "payment.result"
+};
+[bridge startWithCompletion:^(NSError *error) { ... }];
+[bridge showLogin];                       // idempotent; hideLogin closes
+[bridge handleURL:url];                   // queues until started
+[bridge continueAsGuestWithCompletion:^(AuthSession *s, NSError *e) { ... }];
+[bridge restorePurchasesWithCompletion:...];   // passive (never prompts)
+[bridge restorePurchasesInteractiveWithCompletion:...]; // "Restore purchases"
+BOOL premium = [bridge hasEntitlement:@"premium"];
+```
+
+Rules the bridge guarantees (mirroring `docs/tasks/IOS_SDK_BRIDGE_SPLIT_PLAN.md`):
+
+- **Semantic events only** — lower-camel namespaced strings with dictionary
+  payloads of stable keys and primitive values. No Lua event ids, no
+  host-specific credentials, no presenter/window assumptions.
+- **Main-thread delivery** — completion handlers and events run on the main
+  thread; `Open4IDAuthBridgeConfiguration.dispatcher` is an injectable seam
+  for tests.
+- **SDK errors pass through** — domain `Open4IDSDK`, the integer
+  `error_code`, and the stable `key` in `userInfo`. Bridge-only failures use
+  domain `Open4IDAuthBridge` with the stable keys `bridge.not_configured`,
+  `bridge.invalid_configuration`, and `bridge.presenter_unavailable`.
+
 ## Requirements
 
 - iOS 16+, macOS 13+ (the same sources build for both; macOS is a
@@ -239,9 +302,9 @@ makes remote resolution work even though the full manifest lives at
 `sdks/ios/Package.swift`:
 
 ```swift
-// Recommended for 0.7.0: the GitHub SPM mirror (plain v0.7.0 tag, binaryTarget
-// resolving the prebuilt zip — Swift sources stay private).
-.package(url: "https://github.com/open4id-community/ios-sdk", from: "0.7.0")
+// Recommended for 1.2.0: the GitHub SPM mirror (plain v1.2.0 tag, binaryTarget
+// resolving the prebuilt zips — Swift sources stay private).
+.package(url: "https://github.com/open4id-community/ios-sdk", from: "1.2.0")
 ```
 
 Internal monorepo consumers resolve through the root-manifest shim as
@@ -250,11 +313,11 @@ before; the monorepo carries no plain `v<version>` tag for SDK releases
 resolve the mirror exactly like external ones.
 
 ```swift
-.package(url: "ssh://git@gitsvr.ddns.net:2222/n/open4id.git", from: "0.3.3")
+.package(url: "ssh://git@gitsvr.ddns.net:2222/n/open4id.git", from: "1.2.0")
 ```
 
-> Tags: the SDK release marker is `ios-v0.7.0` (lineage). SPM itself only
-> accepts plain-semver tags, so consumer resolution pins the plain `v0.7.0`
+> Tags: the SDK release marker is `ios-v1.2.0` (lineage). SPM itself only
+> accepts plain-semver tags, so consumer resolution pins the plain `v1.2.0`
 > tag published on the GitHub mirror repo `open4id-community/ios-sdk` —
 > a separate namespace from the monorepo's JS SDK tags.
 

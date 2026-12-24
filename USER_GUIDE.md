@@ -39,11 +39,12 @@ issue at <https://github.com/open4id-community/ios-sdk/issues>.
 13. [Payments the easy way (built-in store)](#payments-the-easy-way-built-in-store)
 14. [Payments and entitlements (headless)](#payments-and-entitlements-headless)
 15. [Payments in Objective-C](#payments-in-objective-c)
-16. [Error handling](#error-handling)
-17. [Token storage](#token-storage)
-18. [Security model](#security-model)
-19. [Objective-C and Unity notes](#objective-c-and-unity-notes)
-20. [Troubleshooting](#troubleshooting)
+16. [The Open4IDAuthBridge (optional host bridge)](#the-open4idauthbridge-optional-host-bridge)
+17. [Error handling](#error-handling)
+18. [Token storage](#token-storage)
+19. [Security model](#security-model)
+20. [Objective-C and Unity notes](#objective-c-and-unity-notes)
+21. [Troubleshooting](#troubleshooting)
 
 ## Requirements
 
@@ -63,15 +64,15 @@ In Xcode: **File → Add Package Dependencies…** and enter:
 https://github.com/open4id-community/ios-sdk
 ```
 
-Use the version rule **Up to Next Major** from `0.5.0`. SDK releases are
-tagged with plain semver tags (`v0.5.0` on the mirror repo), which is what
+Use the version rule **Up to Next Major** from `1.2.0`. SDK releases are
+tagged with plain semver tags (`v1.2.0` on the mirror repo), which is what
 SPM resolves.
 
 In `Package.swift`, the equivalent is:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/open4id-community/ios-sdk", from: "0.5.0")
+    .package(url: "https://github.com/open4id-community/ios-sdk", from: "1.2.0")
 ]
 ```
 
@@ -88,7 +89,7 @@ then:
 
 ```bash
 shasum -a 256 -c SHA256SUMS          # optional integrity check
-unzip Open4IDSDK-0.5.0.xcframework.zip -d ~/open4id-ios-sdk
+unzip Open4IDSDK-1.2.0.xcframework.zip -d ~/open4id-ios-sdk
 ```
 
 In Xcode: **General → Frameworks, Libraries, and Embedded Content →
@@ -1264,6 +1265,86 @@ the main queue (`dispatch_async(dispatch_get_main_queue(), …)`) before
 touching UIKit/AppKit in a completion body. `collectProofs:` may call its
 completion on any thread — the SDK bounds the wait at 10 s and chunks the
 proofs it gets (20 per request, 48 KiB of serialized JSON).
+
+## The Open4IDAuthBridge (optional host bridge)
+
+If you would rather not wire the client, login dialog, deep links, StoreKit
+store, and event plumbing yourself, add the optional **`Open4IDAuthBridge`**
+product (same package, same platforms: iOS 16+ and macOS 13+) to your
+target. It is additive — everything in this guide keeps working unchanged,
+and the bridge adds no GoogleSignIn, Google Mobile Ads, or UMP dependency.
+
+The bridge owns one `Open4IDAuthClient` for you: configuration, bootstrap
+(the built-in StoreKit store is created **before** bootstrap so the launch
+restore has its proof source), login dialog presentation, callback URLs
+(URLs that arrive before `start` are queued and replayed), guest /
+password / register / refresh / sign-out / delete, session getters,
+tracking, restore, purchases, and entitlement checks. Your app keeps its own
+publisher credentials, its presenter lookup, and its Google provider
+(injected through the core SDK's `Open4IDGoogleAuthorizationCodeProviding`
+seam).
+
+```objc
+@import Open4IDAuthBridge;
+
+Open4IDAuthBridgeConfiguration *config =
+    [[Open4IDAuthBridgeConfiguration alloc]
+        initWithAppId:@"app_..."           // Portal → Application
+          environment:@"production"        // development | sandbox | production
+         publicSdkKey:@"sdk_pk_..."        // public by design
+                 endpoint:nil              // nil = production default
+             portalOrigin:nil              // nil = production default
+              redirectUri:@"com.example.game://open4id/callback"
+                 bundleId:@"com.example.game"];
+config.googleAuthorizationProvider = self.googleProvider;  // host-owned seam
+config.presenterProvider = ^UIViewController *{ return [self topViewController]; };
+config.locale = @"en";                     // login dialog language
+config.memoryOnlyPersistence = NO;         // YES for tests/kiosks
+
+Open4IDAuthBridge *bridge = [[Open4IDAuthBridge alloc] initWithConfiguration:config];
+
+// One semantic event stream (main thread, dictionary payloads):
+bridge.onEvent = ^(NSString *event, NSDictionary *payload) {
+    // auth.bootstrapSucceeded / auth.bootstrapFailed
+    // auth.signedIn {userId, provider, guest} / auth.signedOut
+    // auth.stateChanged {signedIn, userId, provider, guest}
+    // auth.accountDeleted / auth.registered {email}
+    // auth.error {reason, key, code, domain}
+    // entitlements.changed {count, cleared, entitlements}
+    // payment.result {kind, status, mode, verified, ...}
+};
+
+[bridge startWithCompletion:^(NSError *error) {
+    if (!error) { /* bootstrap done — show game UI */ }
+}];
+
+// Idempotent: [bridge showLogin] / [bridge hideLogin].
+// Deep links: [bridge handleURL:url] (queues until started).
+// Session:    [bridge continueAsGuestWithCompletion:...] and friends.
+// Payments:   [bridge purchaseProduct:...],
+//             [bridge restorePurchasesWithCompletion:...] (passive),
+//             [bridge restorePurchasesInteractiveWithCompletion:...].
+// Checks:     [bridge hasEntitlement:@"premium"],
+//             [bridge isPurchased:@"com.example.premium"],
+//             [bridge subscriptionStateForProductId:@"com.example.premium"].
+```
+
+Contract details:
+
+- **Events** use stable lower-camel names and dictionary payloads with
+  primitive values; a host adapter (for example an Axmol thin adapter) maps
+  them to its own ids. The bridge never exposes numeric event ids.
+- **Threading**: completion handlers and events run on the main thread.
+  `config.dispatcher` is an injectable seam for tests.
+- **Errors**: SDK failures pass through as `NSError` (domain `Open4IDSDK`,
+  integer `error_code`, stable `key` in `userInfo`). Bridge-only failures
+  use domain `Open4IDAuthBridge` with the keys `bridge.not_configured`,
+  `bridge.invalid_configuration`, and `bridge.presenter_unavailable`.
+- **Lifecycle**: `startWithCompletion:` is idempotent; `reset` tears the
+  bridge down (closes the dialog, unsubscribes, resets the client) and a
+  later `startWithCompletion:` starts fresh.
+- Swift hosts that want full control can keep using the `Open4IDSDK` APIs
+  directly — the bridge is only a convenience layer over them.
 
 ## Error handling
 

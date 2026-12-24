@@ -8,6 +8,47 @@ GitHub SPM mirror
 `sdks/ios/dist/` with `SHA256SUMS` for Objective-C / binary consumers.
 The monorepo tags every release `ios-v<version>` (lineage marker).
 
+## 1.2.0 (2026-12-24)
+
+- **New optional product `Open4IDAuthBridge`** (additive; the `Open4IDSDK`
+  product and every existing API are unchanged): an Objective-C-first Swift
+  target (`Sources/Open4IDAuthBridge`) that owns the `Open4IDAuthClient`
+  lifecycle for host apps — configuration, bootstrap with the built-in
+  StoreKit store created **before** bootstrap (so the launch restore has its
+  proof source), login dialog presentation through `Open4IDLoginDialogObjC`
+  (idempotent open/close), callback URL handling with a pending queue for
+  URLs received before `start`, guest / password / register / refresh /
+  sign-out / delete flows, session and user getters, publisher tracking,
+  passive and interactive restore, purchases, and entitlement checks
+  (`hasEntitlement` / `hasAnyEntitlement` / `isPurchased` /
+  `subscriptionStateForProductId:`).
+- **Semantic events instead of host plumbing**: `onEvent` delivers
+  lower-camel namespaced events with dictionary payloads —
+  `auth.bootstrapSucceeded`, `auth.bootstrapFailed`, `auth.signedIn`,
+  `auth.signedOut`, `auth.accountDeleted`, `auth.stateChanged`,
+  `auth.registered`, `auth.error`, `entitlements.changed`, and
+  `payment.result` — with stable payload keys and primitive values only.
+  No Lua numeric event ids and no publisher credentials in the SDK; the
+  host adapter maps events to its own ids.
+- **Injected dependencies, no new ones**: the Google server-auth-code
+  provider is injected through the core SDK's
+  `Open4IDGoogleAuthorizationCodeProviding` seam
+  (`configuration.googleAuthorizationProvider`); the login presenter comes
+  from a host block. The bridge adds no GoogleSignIn, Google Mobile Ads, or
+  UMP dependency and builds for the core SDK platforms (iOS 16+, macOS 13+).
+- **Main-thread guarantees and stable errors**: completion handlers and
+  events run on the main thread (injectable `configuration.dispatcher` for
+  tests). SDK errors pass through with domain `Open4IDSDK`, the integer
+  `error_code`, and the stable `key`; bridge-only failures use domain
+  `Open4IDAuthBridge` with the keys `bridge.not_configured`,
+  `bridge.invalid_configuration`, and `bridge.presenter_unavailable`.
+- Tests: `Open4IDAuthBridgeTests` (44 Swift tests — configuration mapping,
+  bootstrap success/failure events, the pre-start URL queue, login-dialog
+  idempotence, session operations and events, tracking opt-out, payment
+  result payload mapping, entitlements change, main-queue delivery,
+  reset/restart) and `Open4IDAuthBridgeObjCIntegrationTests` (4 pure-ObjC
+  compile/integration tests of the public header).
+
 ## 1.1.1 (2026-12-05)
 
 - **Installation registration on bootstrap**: `bootstrap()` now sends the
